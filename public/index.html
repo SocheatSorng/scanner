@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LAN Scanner</title>
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --text:#1c1f24; --muted:#6b7280; --accent:#2563eb; --border:#d9dce1; --danger:#dc2626; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --card:#1e2127; --text:#e8eaed; --muted:#9aa0a9; --border:#32363e; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px system-ui,sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:16px; }
+  h1 { font-size:1.3rem; margin:8px 0 16px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+  label { display:block; font-size:.8rem; color:var(--muted); margin-bottom:4px; }
+  select,input { width:100%; padding:8px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
+  button { padding:9px 16px; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--text); border:1px solid var(--border); }
+  button:disabled { opacity:.5; cursor:wait; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:end; margin-top:12px; }
+  #status { color:var(--muted); margin-top:8px; min-height:1.2em; }
+  #status.err { color:var(--danger); }
+  #pages { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
+  .pg { position:relative; border:1px solid var(--border); border-radius:6px; overflow:hidden; background:#fff; }
+  .pg img { width:100%; display:block; }
+  .pg button { position:absolute; top:6px; right:6px; padding:2px 8px; background:var(--danger); }
+  .pg span { position:absolute; bottom:6px; left:6px; background:#000a; color:#fff; padding:1px 7px; border-radius:10px; font-size:.75rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Document Scanner <small style="color:var(--muted);font-weight:normal">(local network)</small></h1>
+
+  <div class="card">
+    <div class="grid">
+      <div><label for="scanner">Scanner</label><select id="scanner"></select></div>
+      <div><label for="source">Source</label><select id="source"></select></div>
+      <div><label for="color">Color</label><select id="color"></select></div>
+      <div><label for="dpi">Resolution (DPI)</label><select id="dpi"></select></div>
+      <div><label for="paper">Paper</label>
+        <select id="paper"><option>A4</option><option>Letter</option><option>Legal</option><option>A5</option></select></div>
+    </div>
+    <div class="row">
+      <button id="scanBtn">Scan</button>
+      <button id="refresh" class="ghost">Find scanners</button>
+      <input id="ip" placeholder="Add scanner by IP address" style="max-width:240px">
+      <button id="addIp" class="ghost">Add</button>
+    </div>
+    <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin:0 0 12px;justify-content:space-between">
+      <strong id="count">Pages</strong>
+      <span><button id="pdf" class="ghost">Download PDF</button> <button id="clear" class="ghost">Clear all</button></span>
+    </div>
+    <div id="pages"></div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const status = (msg, err) => { $('status').textContent = msg; $('status').className = err ? 'err' : ''; };
+const api = async (url, opts) => {
+  const r = await fetch(url, opts);
+  if (r.status === 204) return;
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+};
+const fill = (el, items) => { el.innerHTML = items.map((v) => `<option>${v}</option>`).join(''); };
+
+async function loadScanners(refresh) {
+  status(refresh ? 'Searching the network (up to ~15s)...' : '');
+  const list = await api('/api/scanners' + (refresh ? '?refresh=1' : ''));
+  $('scanner').innerHTML = list.map((s) => `<option value="${s.id}">${s.name}</option>`).join('');
+  status(list.length ? '' : 'No scanners found. Add one by IP address.', !list.length);
+  if (list.length) await loadCaps();
+}
+
+async function loadCaps() {
+  try {
+    const c = await api(`/api/scanners/${encodeURIComponent($('scanner').value)}/capabilities`);
+    fill($('source'), c.sources); fill($('color'), c.colorModes); fill($('dpi'), c.resolutions);
+    $('dpi').value = c.resolutions.includes(300) ? 300 : c.resolutions[0];
+  } catch (e) { status(e.message, true); }
+}
+
+async function loadPages() {
+  const ids = await api('/api/pages');
+  $('count').textContent = `Pages (${ids.length})`;
+  $('pages').innerHTML = ids.map((id, i) =>
+    `<div class="pg"><img loading="lazy" src="/api/pages/${id}.jpg"><span>${i + 1}</span><button data-id="${id}">✕</button></div>`).join('');
+}
+
+$('scanner').onchange = loadCaps;
+$('refresh').onclick = () => loadScanners(true);
+$('addIp').onclick = async () => {
+  try { status('Connecting...'); await api('/api/scanners', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: $('ip').value }) }); $('ip').value = ''; await loadScanners(); }
+  catch (e) { status(e.message, true); }
+};
+$('scanBtn').onclick = async () => {
+  $('scanBtn').disabled = true; status('Scanning... (feeder jobs can take a while)');
+  try {
+    const r = await api('/api/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scanner: $('scanner').value, source: $('source').value, colorMode: $('color').value, dpi: $('dpi').value, paper: $('paper').value }) });
+    status(`Scanned ${r.added.length} page(s).`); await loadPages();
+  } catch (e) { status(e.message, true); }
+  $('scanBtn').disabled = false;
+};
+$('pages').onclick = async (e) => {
+  const id = e.target.dataset?.id; if (!id) return;
+  await api('/api/pages/' + id, { method: 'DELETE' }); loadPages();
+};
+$('pdf').onclick = () => { location.href = '/api/pdf'; };
+$('clear').onclick = async () => {
+  if (!confirm('Delete all scanned pages?')) return;
+  for (const id of await api('/api/pages')) await api('/api/pages/' + id, { method: 'DELETE' });
+  loadPages();
+};
+
+loadScanners(true).catch((e) => status(e.message, true));
+loadPages();
+</script>
+</body>
+</html>
